@@ -1,0 +1,62 @@
+address: 0.0.0.0:8888
+
+telemetry:
+  log:
+    level: info
+
+apps:
+  baseURL: https://meter.owallet.one
+
+postgres:
+  url: postgres://openmeter:OmPg2026Secure!@oewwfbztprd1skhy4fsiei9g:5432/openmeter?sslmode=disable
+  autoMigrate: migration
+
+ingest:
+  kafka:
+    broker: kafka:9092
+    brokerAddressFamily: v4
+    socketKeepAliveEnable: true
+    topicMetadataRefreshInterval: 10s
+
+aggregation:
+  clickhouse:
+    address: clickhouse:9000
+
+sink:
+  minCommitCount: 1
+  kafka:
+    brokers: kafka:9092
+    brokerAddressFamily: v4
+    socketKeepAliveEnable: true
+    topicMetadataRefreshInterval: 10s
+  dedupe:
+    enabled: true
+    driver: redis
+    config:
+      address: redis:6379
+      database: 0
+      expiration: 768h
+
+credits:
+  enabled: false
+
+notification:
+  enabled: false
+
+meters:
+  - slug: api_requests_total
+    description: API Requests
+    eventType: request
+    aggregation: COUNT
+    groupBy:
+      method: $.method
+      route: $.route
+
+  - slug: tokens_total
+    description: AI Token Usage
+    eventType: prompt
+    aggregation: SUM
+    valueProperty: $.tokens
+    groupBy:
+      model: $.model
+      type: $.type
