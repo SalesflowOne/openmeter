@@ -3,6 +3,59 @@ networks:
     external: true
 
 services:
+  landing:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    networks:
+      - coolify
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /usr/share/nginx/html/index.html <<'EOF'
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <title>OpenMeter - meter.owallet.one</title>
+          <style>
+            body { font-family: system-ui, sans-serif; max-width: 720px; margin: 4rem auto; padding: 0 1rem; color: #111; }
+            h1 { font-size: 1.75rem; margin-bottom: 0.25rem; }
+            p { color: #444; line-height: 1.5; }
+            code { background: #f4f4f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
+            ul { line-height: 1.8; }
+            a { color: #2563eb; }
+          </style>
+        </head>
+        <body>
+          <h1>OpenMeter</h1>
+          <p>Usage metering API for owallet.one. This host serves the API only; there is no dashboard at <code>/</code>.</p>
+          <ul>
+            <li><a href="/api/v1/meters">Meters</a> - list configured meters</li>
+            <li><a href="/api/v1/debug/metrics">Metrics</a> - Prometheus-style health metrics</li>
+            <li><a href="https://openmeter.io/docs">Documentation</a></li>
+          </ul>
+        </body>
+        </html>
+        EOF
+        exec nginx -g 'daemon off;'
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.routers.openmeter-landing-http.entrypoints=http
+      - traefik.http.routers.openmeter-landing-http.middlewares=redirect-openmeter
+      - traefik.http.routers.openmeter-landing-http.rule=Host(`meter.owallet.one`) && Path(`/`)
+      - traefik.http.routers.openmeter-landing-http.priority=100
+      - traefik.http.routers.openmeter-landing-http.service=openmeter-landing
+      - traefik.http.routers.openmeter-landing-https.entrypoints=https
+      - traefik.http.routers.openmeter-landing-https.rule=Host(`meter.owallet.one`) && Path(`/`)
+      - traefik.http.routers.openmeter-landing-https.priority=100
+      - traefik.http.routers.openmeter-landing-https.service=openmeter-landing
+      - traefik.http.routers.openmeter-landing-https.tls=true
+      - traefik.http.routers.openmeter-landing-https.tls.certresolver=letsencrypt
+      - traefik.http.services.openmeter-landing.loadbalancer.server.port=80
+      - coolify.managed=true
+
   openmeter:
     image: ghcr.io/openmeterio/openmeter:latest
     restart: unless-stopped
@@ -89,10 +142,10 @@ services:
       - traefik.http.middlewares.redirect-openmeter.redirectscheme.scheme=https
       - traefik.http.routers.openmeter-http.entrypoints=http
       - traefik.http.routers.openmeter-http.middlewares=redirect-openmeter
-      - traefik.http.routers.openmeter-http.rule=Host(`meter.owallet.one`)
+      - traefik.http.routers.openmeter-http.rule=Host(`meter.owallet.one`) && PathPrefix(`/api`)
       - traefik.http.routers.openmeter-http.service=openmeter
       - traefik.http.routers.openmeter-https.entrypoints=https
-      - traefik.http.routers.openmeter-https.rule=Host(`meter.owallet.one`)
+      - traefik.http.routers.openmeter-https.rule=Host(`meter.owallet.one`) && PathPrefix(`/api`)
       - traefik.http.routers.openmeter-https.service=openmeter
       - traefik.http.routers.openmeter-https.tls=true
       - traefik.http.routers.openmeter-https.tls.certresolver=letsencrypt
