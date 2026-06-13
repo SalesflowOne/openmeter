@@ -1,0 +1,268 @@
+networks:
+  coolify:
+    external: true
+
+services:
+  openmeter:
+    image: ghcr.io/openmeterio/openmeter:latest
+    restart: unless-stopped
+    networks:
+      - coolify
+      - default
+    environment:
+      - SERVICE_URL_OPENMETER_8888
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /etc/openmeter
+        cat > /etc/openmeter/config.yaml <<'EOF'
+        address: 0.0.0.0:8888
+        telemetry:
+          log:
+            level: info
+        apps:
+          baseURL: https://meter.owallet.one
+        postgres:
+          url: postgres://openmeter:OmPg2026Secure!@oewwfbztprd1skhy4fsiei9g:5432/openmeter?sslmode=disable
+          autoMigrate: migration
+        ingest:
+          kafka:
+            broker: kafka:9092
+            brokerAddressFamily: v4
+            socketKeepAliveEnable: true
+            topicMetadataRefreshInterval: 10s
+        aggregation:
+          clickhouse:
+            address: clickhouse:9000
+        sink:
+          minCommitCount: 1
+          kafka:
+            brokers: kafka:9092
+            brokerAddressFamily: v4
+            socketKeepAliveEnable: true
+            topicMetadataRefreshInterval: 10s
+          dedupe:
+            enabled: true
+            driver: redis
+            config:
+              address: redis:6379
+              database: 0
+              expiration: 768h
+        credits:
+          enabled: false
+        notification:
+          enabled: false
+        meters:
+          - slug: api_requests_total
+            description: API Requests
+            eventType: request
+            aggregation: COUNT
+            groupBy:
+              method: $.method
+              route: $.route
+          - slug: tokens_total
+            description: AI Token Usage
+            eventType: prompt
+            aggregation: SUM
+            valueProperty: $.tokens
+            groupBy:
+              model: $.model
+              type: $.type
+        EOF
+        exec openmeter --address 0.0.0.0:8888 --config /etc/openmeter/config.yaml
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8888/api/v1/debug/metrics"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 120s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.middlewares.redirect-openmeter.redirectscheme.scheme=https
+      - traefik.http.routers.openmeter-http.entrypoints=http
+      - traefik.http.routers.openmeter-http.middlewares=redirect-openmeter
+      - traefik.http.routers.openmeter-http.rule=Host(`meter.owallet.one`)
+      - traefik.http.routers.openmeter-http.service=openmeter
+      - traefik.http.routers.openmeter-https.entrypoints=https
+      - traefik.http.routers.openmeter-https.rule=Host(`meter.owallet.one`)
+      - traefik.http.routers.openmeter-https.service=openmeter
+      - traefik.http.routers.openmeter-https.tls=true
+      - traefik.http.routers.openmeter-https.tls.certresolver=letsencrypt
+      - traefik.http.services.openmeter.loadbalancer.server.port=8888
+      - coolify.managed=true
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  sink-worker:
+    image: ghcr.io/openmeterio/openmeter:latest
+    restart: unless-stopped
+    networks:
+      - coolify
+      - default
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /etc/openmeter
+        cat > /etc/openmeter/config.yaml <<'EOF'
+        address: 0.0.0.0:8888
+        postgres:
+          url: postgres://openmeter:OmPg2026Secure!@oewwfbztprd1skhy4fsiei9g:5432/openmeter?sslmode=disable
+          autoMigrate: migration
+        ingest:
+          kafka:
+            broker: kafka:9092
+        aggregation:
+          clickhouse:
+            address: clickhouse:9000
+        sink:
+          minCommitCount: 1
+          kafka:
+            brokers: kafka:9092
+          dedupe:
+            enabled: true
+            driver: redis
+            config:
+              address: redis:6379
+              database: 0
+              expiration: 768h
+        EOF
+        exec openmeter-sink-worker --config /etc/openmeter/config.yaml
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      openmeter:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  billing-worker:
+    image: ghcr.io/openmeterio/openmeter:latest
+    restart: unless-stopped
+    networks:
+      - coolify
+      - default
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /etc/openmeter
+        cat > /etc/openmeter/config.yaml <<'EOF'
+        address: 0.0.0.0:8888
+        postgres:
+          url: postgres://openmeter:OmPg2026Secure!@oewwfbztprd1skhy4fsiei9g:5432/openmeter?sslmode=disable
+          autoMigrate: migration
+        ingest:
+          kafka:
+            broker: kafka:9092
+        aggregation:
+          clickhouse:
+            address: clickhouse:9000
+        sink:
+          kafka:
+            brokers: kafka:9092
+        EOF
+        exec openmeter-billing-worker --config /etc/openmeter/config.yaml
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      openmeter:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  kafka:
+    image: confluentinc/cp-kafka:8.0.3
+    restart: unless-stopped
+    networks:
+      - default
+    environment:
+      CLUSTER_ID: ca497efe-9f82-4b84-890b-d9969a9a2e1c
+      KAFKA_BROKER_ID: 0
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENERS: INTERNAL://kafka:9092,CONTROLLER://kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server kafka:9092 --list"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 640M
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.3-alpine
+    restart: unless-stopped
+    networks:
+      - default
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: default
+      CLICKHOUSE_DB: openmeter
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  redis:
+    image: redis:7.4.7-alpine
+    restart: unless-stopped
+    networks:
+      - default
+    command:
+      - redis-server
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 128M
